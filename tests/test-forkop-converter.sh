@@ -9,7 +9,7 @@ printf '%s' "$result" | jq -e '(.records | length)==5 and (.skipped_xhttp == 1) 
 printf '%s' "$result" | jq -e '[.records[].uri] | all(.[]; startswith("vless://") or startswith("hysteria2://"))' >/dev/null
 printf '%s' "$result" | jq -e '[.records[]|select(.section=="Gemini")|.uri] | length == 1 and (.[0]|contains("type=grpc") and contains("serviceName=grpc%2Fpath"))' >/dev/null
 printf '%s' "$result" | jq -e '[.records[]|select(.section=="Youtube")|.uri] | any(.[]; contains("flow=xtls-rprx-vision")) and any(.[]; startswith("hysteria2://") and contains("alpn=h3") and contains("fp=chrome"))' >/dev/null
-printf '%s' "$result" | jq -e '[.records[].name] | all(.[]; startswith("Xray "))' >/dev/null
+printf '%s' "$result" | jq -e '[.records[].name] | all(.[]; (startswith("Xray ")|not)) and any(.[]; contains("🇦🇱 Albania YOUTUBE NO ADS"))' >/dev/null
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 jq '.[1].outbounds[0].streamSettings.grpcSettings.multiMode = true' "$fixture" > "$work/multimode.json"

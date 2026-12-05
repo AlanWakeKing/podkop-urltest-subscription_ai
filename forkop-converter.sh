@@ -6,14 +6,17 @@ DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 FILTER="$DIR/forkop-xray.jq"
 INPUT=''
 MODE=dry-run
+ADD_ONLY=0
 while [ "$#" -gt 0 ]; do
     case "$1" in
         --input) [ "$#" -ge 2 ] || { echo 'missing --input value' >&2; exit 2; }; INPUT=$2; shift 2 ;;
         --dry-run) MODE=dry-run; shift ;;
         --apply) MODE=apply; shift ;;
-        *) echo 'usage: forkop-converter.sh [--input JSON] [--dry-run|--apply]' >&2; exit 2 ;;
+        --add-only) ADD_ONLY=1; shift ;;
+        *) echo 'usage: forkop-converter.sh [--input JSON] [--dry-run|--apply [--add-only]]' >&2; exit 2 ;;
     esac
 done
+[ "$ADD_ONLY" -eq 0 ] || [ "$MODE" = apply ] || { echo '--add-only requires --apply' >&2; exit 2; }
 [ -r "$FILTER" ] || { echo 'missing converter filter' >&2; exit 1; }
 for program in jq uci mktemp awk; do command -v "$program" >/dev/null 2>&1 || { echo "missing prerequisite: $program" >&2; exit 1; }; done
 work=$(mktemp -d /tmp/forkop-converter.XXXXXX) || exit 1
@@ -93,13 +96,19 @@ if [ "$MODE" = dry-run ]; then
     echo 'dry_run=ok; no UCI, service, or cron changes'
     exit 0
 fi
-for program in sha256sum cut base64 forkop; do command -v "$program" >/dev/null 2>&1 || { echo "missing prerequisite: $program" >&2; exit 1; }; done
+for program in sha256sum cut base64 forkop flock; do command -v "$program" >/dev/null 2>&1 || { echo "missing prerequisite: $program" >&2; exit 1; }; done
+backup_dir=${FORKOP_BACKUP_DIR:-/etc/forkop-xray-backups}
+[ ! -L "$backup_dir" ] && mkdir -p "$backup_dir" && chmod 700 "$backup_dir" || {
+    echo 'invalid private backup directory' >&2; exit 1;
+}
+lock_path="$backup_dir/.apply.lock"
+[ ! -L "$lock_path" ] || { echo 'symlink converter lock refused' >&2; exit 1; }
+exec 9>>"$lock_path" || { echo 'cannot open converter lock' >&2; exit 1; }
+flock -n 9 || { echo 'another Forkop converter apply is running; unchanged' >&2; exit 1; }
 # Never discard or silently commit somebody else's staged UCI edits.
 [ -z "$(uci -q changes forkop)" ] || { echo 'Forkop has pending UCI changes; refusing apply' >&2; exit 1; }
 config_path=${FORKOP_CONFIG_PATH:-/etc/config/forkop}
-backup_dir=${FORKOP_BACKUP_DIR:-/etc/forkop-xray-backups}
 [ -s "$config_path" ] || { echo 'Forkop config missing' >&2; exit 1; }
-mkdir -p "$backup_dir" && chmod 700 "$backup_dir" || exit 1
 manifest="$backup_dir/owned-ids"
 awk -F= '$1 ~ /^forkop\.fxj_[0-9a-f]+$/ && $2=="connection_link" {id=$1;sub(/^forkop\./,"",id);print id}' "$work/uci" > "$work/previous"
 if [ -e "$manifest" ]; then
@@ -114,6 +123,37 @@ while IFS= read -r existing_id; do
         echo 'foreign fxj_ section exists; refusing to overwrite or prune' >&2; exit 1
     fi
 done < "$work/previous"
+for pool in Youtube Gemini AI Other; do : > "$work/old-$pool"; done
+while IFS= read -r existing_id; do
+    parent=$(uci -q get "forkop.$existing_id.section") || { echo 'managed link has no section' >&2; exit 1; }
+    pool=$(awk -v parent="$parent" '$2==parent {print $1}' "$work/destinations")
+    [ -n "$pool" ] || { echo 'managed link belongs to unknown section' >&2; exit 1; }
+    printf '%s\n' "$existing_id" >> "$work/old-$pool"
+done < "$work/previous"
+for pool in Youtube Gemini AI Other; do
+    previous_count=$(wc -l < "$work/old-$pool")
+    new_count=$(jq --arg pool "$pool" '[.records[]|select(.section==$pool)]|length' "$work/records.json")
+    if [ "$previous_count" -gt 0 ] && [ "$new_count" -eq 0 ]; then
+        echo "refusing to empty previously managed $pool URLTest pool; Forkop unchanged" >&2
+        exit 1
+    fi
+done
+if [ "$ADD_ONLY" -eq 1 ]; then
+    jq -r '.records[]|[.section,(.uri|@base64)]|@tsv' "$work/records.json" > "$work/prospective.tsv" || exit 1
+    : > "$work/prospective-ids"
+    tab=$(printf '\t')
+    while IFS="$tab" read -r pool encoded_uri; do
+        uri=$(printf '%s' "$encoded_uri" | base64 -d) || exit 1
+        digest=$(printf '%s\n%s' "$pool" "$uri" | sha256sum | cut -c1-20)
+        printf 'fxj_%s\n' "$digest" >> "$work/prospective-ids"
+    done < "$work/prospective.tsv"
+    while IFS= read -r existing_id; do
+        if ! grep -qxF "$existing_id" "$work/prospective-ids"; then
+            echo 'subscription dropped or changed a managed link; scheduled add-only refresh unchanged' >&2
+            exit 1
+        fi
+    done < "$work/previous"
+fi
 backup="$backup_dir/forkop-$(date '+%Y%m%d-%H%M%S')-$$.conf"
 cp "$config_path" "$backup" && chmod 600 "$backup" || { echo 'backup failed; Forkop unchanged' >&2; exit 1; }
 rollback() {
@@ -176,13 +216,15 @@ while IFS="$tab" read -r pool encoded_name encoded_uri; do
        ! uci set "forkop.$id.uri=$uri" >/dev/null 2>&1; then rollback; exit 1; fi
     changed=$((changed + 1))
 done < "$work/links.tsv"
-while IFS= read -r id; do
-    if ! grep -qxF "$id" "$work/wanted"; then
-        dirty=1
-        uci -q delete "forkop.$id" >/dev/null 2>&1 || { rollback; exit 1; }
-        changed=$((changed + 1))
-    fi
-done < "$work/previous"
+if [ "$ADD_ONLY" -eq 0 ]; then
+    while IFS= read -r id; do
+        if ! grep -qxF "$id" "$work/wanted"; then
+            dirty=1
+            uci -q delete "forkop.$id" >/dev/null 2>&1 || { rollback; exit 1; }
+            changed=$((changed + 1))
+        fi
+    done < "$work/previous"
+fi
 if [ "$changed" -gt 0 ]; then
     if ! uci commit forkop >/dev/null 2>&1 || ! forkop reload >/dev/null 2>&1; then
         rollback
@@ -225,7 +267,11 @@ if [ "$changed" -eq 0 ]; then
     echo 'apply=no_changes; live URLTest membership verified; no reload'
     exit 0
 fi
-sort -u "$work/wanted" > "$work/owned-new" || { rollback; exit 1; }
+if [ "$ADD_ONLY" -eq 1 ]; then
+    cat "$work/previous" "$work/wanted" | sort -u > "$work/owned-new" || { rollback; exit 1; }
+else
+    sort -u "$work/wanted" > "$work/owned-new" || { rollback; exit 1; }
+fi
 manifest_updated=1
 if ! cp "$work/owned-new" "$backup_dir/.owned-ids.$$.new" ||
    ! chmod 600 "$backup_dir/.owned-ids.$$.new" ||

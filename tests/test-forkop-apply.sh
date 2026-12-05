@@ -88,6 +88,42 @@ fi
 PATH="$w/bin:$PATH" sh "$ROOT/forkop-converter.sh" --input "$ROOT/tests/fixtures/forkop-xray.json" --apply >/dev/null
 [ "$(grep -c '^reload$' "$MOCK_CALLS")" -eq 1 ] || { echo 'FAIL: no-op rerun reloaded service' >&2; exit 1; }
 [ "$(grep -c '^set$' "$MOCK_CALLS")" -eq 20 ] || { echo 'FAIL: no-op rerun staged writes' >&2; exit 1; }
+PATH="$w/bin:$PATH" sh "$ROOT/forkop-converter.sh" --input "$ROOT/tests/fixtures/forkop-xray.json" --apply --add-only >/dev/null
+[ "$(grep -c '^reload$' "$MOCK_CALLS")" -eq 1 ] || { echo 'FAIL: unchanged add-only rerun reloaded service' >&2; exit 1; }
+[ "$(grep -c '^set$' "$MOCK_CALLS")" -eq 20 ] || { echo 'FAIL: unchanged add-only rerun staged writes' >&2; exit 1; }
+jq '.[0].outbounds |= map(select(.protocol!="hysteria"))' "$ROOT/tests/fixtures/forkop-xray.json" > "$w/partial-youtube.json"
+sets_before=$(grep -c '^set$' "$MOCK_CALLS")
+if PATH="$w/bin:$PATH" sh "$ROOT/forkop-converter.sh" --input "$w/partial-youtube.json" --apply --add-only >/dev/null 2>&1; then
+  echo 'FAIL: cron accepted a partial feed that lost a prior link' >&2; exit 1
+fi
+[ "$(grep -c '^set$' "$MOCK_CALLS")" -eq "$sets_before" ] || { echo 'FAIL: partial feed staged writes' >&2; exit 1; }
+[ "$(wc -l < "$w/backups/owned-ids")" -eq 5 ] || exit 1
+jq '.[2] as $new | . + [$new | .remarks="🇦🇱 New" | .outbounds[0].settings.vnext[0].address="fresh.test"]' "$ROOT/tests/fixtures/forkop-xray.json" > "$w/add-one.json"
+if ! PATH="$w/bin:$PATH" sh "$ROOT/forkop-converter.sh" --input "$w/add-one.json" --apply --add-only >/dev/null 2>&1; then
+  echo 'FAIL: add-only refresh rejected an actual new link' >&2; exit 1
+fi
+[ "$(wc -l < "$w/backups/owned-ids")" -eq 6 ] || { echo 'FAIL: add-only ownership is not cumulative' >&2; exit 1; }
+[ "$(grep -c '^delete=' "$MOCK_CALLS" 2>/dev/null || :)" -eq 0 ] || { echo 'FAIL: add-only refresh deleted an old link' >&2; exit 1; }
+jq 'map(select(.remarks|contains("🇦🇱")|not))' "$ROOT/tests/fixtures/forkop-xray.json" > "$w/no-youtube.json"
+sets_before=$(grep -c '^set$' "$MOCK_CALLS")
+if PATH="$w/bin:$PATH" sh "$ROOT/forkop-converter.sh" --input "$w/no-youtube.json" --apply >/dev/null 2>&1; then
+  echo 'FAIL: refresh removed all managed Youtube links' >&2; exit 1
+fi
+[ "$(grep -c '^set$' "$MOCK_CALLS")" -eq "$sets_before" ] || { echo 'FAIL: empty pool staged writes' >&2; exit 1; }
+exec 8>"$w/backups/.apply.lock"
+flock -n 8
+if PATH="$w/bin:$PATH" sh "$ROOT/forkop-converter.sh" --input "$ROOT/tests/fixtures/forkop-xray.json" --apply >/dev/null 2>&1; then
+  echo 'FAIL: concurrent apply did not honor lock' >&2; exit 1
+fi
+flock -u 8
+printf 'do-not-truncate\n' > "$w/victim"
+rm -f "$w/backups/.apply.lock"
+ln -s "$w/victim" "$w/backups/.apply.lock"
+if PATH="$w/bin:$PATH" sh "$ROOT/forkop-converter.sh" --input "$ROOT/tests/fixtures/forkop-xray.json" --apply >/dev/null 2>&1; then
+  echo 'FAIL: symlink lock target was accepted' >&2; exit 1
+fi
+[ "$(cat "$w/victim")" = do-not-truncate ] || { echo 'FAIL: lock truncated symlink target' >&2; exit 1; }
+rm -f "$w/backups/.apply.lock"
 if MOCK_API_EMPTY=1 PATH="$w/bin:$PATH" sh "$ROOT/forkop-converter.sh" --input "$ROOT/tests/fixtures/forkop-xray.json" --apply >/dev/null 2>&1; then
   echo 'FAIL: no-op apply ignored absent live URLTest members' >&2; exit 1
 fi

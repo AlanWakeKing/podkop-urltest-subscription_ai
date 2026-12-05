@@ -100,7 +100,7 @@ else
                                (.streamSettings.network//"tcp")=="grpc"))) ] as $supported |
     range(0; $supported|length) as $i |
     ($remark|clean_name) as $display |
-    ("Xray " + $display + (if ($supported|length)>1 then " ("+($i+1|tostring)+")" else "" end)) as $name |
+    ($display + (if ($supported|length)>1 then " ("+($i+1|tostring)+")" else "" end)) as $name |
     to_record($supported[$i]; $name; $pool)
   ] as $records |
   ($records|unique_by(.section,.uri)) as $unique |
