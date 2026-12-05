@@ -10,7 +10,7 @@ if [ "$code" -eq 0 ]; then
     case "$output" in
         *'apply=no_changes'*) status=no_changes ;;
         *'apply=ok '*) status=updated ;;
-        *) status=unexpected_success ;;
+        *) "$logger_bin" -t forkop-converter 'result=error code=1 unexpected_success=yes'; exit 1 ;;
     esac
     "$logger_bin" -t forkop-converter "result=$status"
     exit 0

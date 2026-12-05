@@ -13,6 +13,7 @@ case "$MOCK_MODE" in
  updated) printf 'profiles=17 imported_links=80\napply=ok imported_links=80 backup=/private/backup\n';;
  unchanged) printf 'apply=no_changes; live URLTest membership verified; no reload\n';;
  failure) printf 'vless://must-not-log\n' >&2; exit 7;;
+ unexpected) printf 'garbled success without apply status\n';;
  *) exit 99;;
 esac
 EOF
@@ -28,9 +29,12 @@ for mode in updated unchanged; do
 done
 MOCK_MODE=failure PATH="$w/bin:$PATH" sh "$w/task/forkop-cron.sh" > "$w/out" 2>&1 && { echo 'FAIL: failed converter reported success' >&2; exit 1; }
 [ ! -s "$w/out" ] || { echo 'FAIL: cron printed secret-bearing failure' >&2; exit 1; }
-[ "$(wc -l < "$w/log")" -eq 3 ] || exit 1
+MOCK_MODE=unexpected PATH="$w/bin:$PATH" sh "$w/task/forkop-cron.sh" > "$w/out" 2>&1 && { echo 'FAIL: unrecognized successful converter output reported success' >&2; exit 1; }
+[ ! -s "$w/out" ] || { echo 'FAIL: cron printed unexpected output' >&2; exit 1; }
+[ "$(wc -l < "$w/log")" -eq 4 ] || exit 1
 grep -q 'result=updated' "$w/log" || exit 1
 grep -q 'result=no_changes' "$w/log" || exit 1
 grep -q 'result=error code=7' "$w/log" || exit 1
+grep -q 'result=error code=1 unexpected_success=yes' "$w/log" || exit 1
 if grep -q 'must-not-log\|/private/backup' "$w/log"; then echo 'FAIL: cron log leaked details' >&2; exit 1; fi
 echo 'PASS: cron wrapper logs sanitized changes and failure without exposing links'
