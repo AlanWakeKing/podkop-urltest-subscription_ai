@@ -68,7 +68,7 @@ sh forkop-converter.sh --dry-run
 ```sh
 (
   set -eu
-  REF='a51e8a4dca4aae84d4b0175c61a6cde830534c27'
+  REF='684c738d8bfe4a495a4bdb5c0808f14d9f41f27a'
   printf '%s\n' "$REF" | grep -Eq '^[0-9a-f]{40}$'
   BASE="https://raw.githubusercontent.com/AlanWakeKing/podkop-urltest-subscription_ai/$REF"
   mkdir -p /root/forkop-converter
@@ -79,7 +79,7 @@ sh forkop-converter.sh --dry-run
   printf '%s  %s\n' \
     '63294d5824bcec8ed1fdbeebab0b01bb33e068cc9b02e8a0ae7f6d0e126c8d1c' /root/forkop-converter/forkop-converter.sh \
     '3c6c867b2fd2cc1f68196ade097231506baa2088bc63e5246259818e76afa688' /root/forkop-converter/forkop-xray.jq \
-    '91a6f1c01dd1d4dd1a247913db41b1002308d257c39d542ca975ea3ae1ecf4ee' /root/forkop-converter/forkop-cron.sh \
+    '88621ad86b34178df2601e5b70c5a8105ece09b4f8393d889368bb1b4b28de98' /root/forkop-converter/forkop-cron.sh \
     | sha256sum -c -
   chmod 700 /root/forkop-converter/*.sh
   chmod 600 /root/forkop-converter/forkop-xray.jq
